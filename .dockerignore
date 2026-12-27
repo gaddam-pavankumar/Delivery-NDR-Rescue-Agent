@@ -1,0 +1,14 @@
+.git
+.env
+.env.*
+!.env.example
+.venv
+data
+pilot-pack
+frontend/node_modules
+frontend/dist
+__pycache__
+.pytest_cache
+*.pyc
+e2e_fake_app.py
+test_*.py

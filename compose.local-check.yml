@@ -1,0 +1,25 @@
+# Isolated local verification stack: no production credentials or external TMS.
+services:
+  api:
+    build: .
+    environment:
+      TMS_API_KEY: local-test-tenant
+      TMS_BASE_URL: http://127.0.0.1:9
+      OPERATOR_TOKEN: local-test-operator
+      ENABLE_EVAL_HOOKS: "false"
+    ports: ["127.0.0.1:18000:8000"]
+    volumes: ["ndr-local-check-data:/app/data"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+  frontend:
+    build:
+      context: ./frontend
+    ports: ["127.0.0.1:18080:80"]
+    depends_on:
+      api:
+        condition: service_healthy
+volumes:
+  ndr-local-check-data:

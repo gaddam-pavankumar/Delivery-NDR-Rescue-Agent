@@ -1,0 +1,6 @@
+{$PUBLIC_DOMAIN} {
+    encode gzip
+    @eval path /api/eval /api/eval/*
+    respond @eval 404
+    reverse_proxy frontend:80
+}
