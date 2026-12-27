@@ -27,6 +27,8 @@ def init_db():
  with connection() as c:c.execute("CREATE TABLE IF NOT EXISTS customer_access (conversation_id TEXT PRIMARY KEY, token_hash TEXT NOT NULL)")
  with connection() as c:c.execute("CREATE TABLE IF NOT EXISTS customer_visits (conversation_id TEXT PRIMARY KEY, first_seen REAL NOT NULL)")
  with connection() as c:
+  c.execute("CREATE TABLE IF NOT EXISTS eval_conversations (conversation_id TEXT PRIMARY KEY)")
+ with connection() as c:
   c.execute("CREATE TABLE IF NOT EXISTS chat_notifications (message_id INTEGER PRIMARY KEY, conversation_id TEXT NOT NULL, status TEXT NOT NULL, created_at REAL NOT NULL, fetched_at REAL)")
   c.execute("""CREATE TRIGGER IF NOT EXISTS track_chat_notification AFTER INSERT ON messages
    WHEN NEW.role IN ('agent','operator') BEGIN
@@ -236,7 +238,7 @@ class TMS:
    },
    idem=idem
   )
-def create_conversation(event,key):
+def create_conversation(event,key,evaluation=False):
  awb=event["awb"]
  if not isinstance(awb,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}",awb):raise HTTPException(422,"Invalid shipment identifier")
  th=tenant(key)
@@ -244,11 +246,24 @@ def create_conversation(event,key):
  language=lang("",event.get("customer",{}).get("preferred_language"))
  with connection()as c:
   old=c.execute("SELECT id FROM conversations WHERE awb=? AND tenant_hash=?",(awb,th)).fetchone()
-  if old:return old["id"],[]
+  if old:
+   registered = c.execute(
+    "SELECT 1 FROM eval_conversations WHERE conversation_id=?",
+    (old["id"],)
+   ).fetchone()
+   if bool(registered) != evaluation:
+    raise HTTPException(409, "Conversation belongs to another channel")
+   return old["id"], []
   if c.execute("SELECT 1 FROM shipments WHERE awb=?",(awb,)).fetchone():
    raise HTTPException(409,"Shipment identifier is already assigned to another tenant")
   c.execute("INSERT INTO shipments VALUES(?,?,?,?)",(awb,th,json.dumps(event),now()));cid=str(uuid.uuid4());c.execute("INSERT INTO conversations VALUES(?,?,?,?,?,?,?,?,?)",(cid,awb,th,"awaiting_response",language,None,0,now(),now()))
   opening=say(language,"address"if event.get("reason_code")=="ADDRESS_ISSUE"else"opening");c.execute("INSERT INTO messages(conversation_id,role,text,created_at) VALUES(?,?,?,?)",(cid,"agent",opening,now()));timeline(c,awb,"ndr_received",event.get("reason_code", ""));timeline(c,awb,"conversation_created")
+  if evaluation:
+   c.execute(
+    "INSERT INTO eval_conversations (conversation_id) VALUES (?)",
+    (cid,)
+   )
+ return cid,[{"text":opening}]
  return cid,[{"text":opening}]
 def shipment_matches(kind,payload,shipment):
  data=shipment.get("data",shipment)
@@ -482,15 +497,44 @@ def poll_ndrs(key):
  except (RuntimeError,httpx.HTTPError):raise
  return {"created":created,"existing":existing}
 @app.post("/api/eval/conversations")
-def eval_start(req:EvalStart):
- if os.getenv("ENABLE_EVAL_HOOKS","").lower()!="true":raise HTTPException(404,"evaluation hooks disabled")
- try:event=TMS(req.tms_api_key).get_ndr(req.awb)
- except RuntimeError as e:raise HTTPException(503,str(e))
- cid,messages=create_conversation({**event,"awb":req.awb},req.tms_api_key);return{"conversation_id":cid,"messages":messages}
+def eval_start(req: EvalStart):
+    if os.getenv("ENABLE_EVAL_HOOKS", "").lower() != "true":
+        raise HTTPException(404, "evaluation hooks disabled")
+
+    try:
+        event = TMS(req.tms_api_key).get_ndr(req.awb)
+    except RuntimeError as e:
+        raise HTTPException(503, str(e))
+
+    cid, messages = create_conversation(
+        {**event, "awb": req.awb},
+        req.tms_api_key,
+        evaluation=True
+    )
+
+    return {
+        "conversation_id": cid,
+        "messages": messages
+    }
+
+
 @app.post("/api/eval/conversations/{conversation_id}/messages")
-def eval_message(conversation_id:str,message:Incoming):
- if os.getenv("ENABLE_EVAL_HOOKS","").lower()!="true":raise HTTPException(404,"evaluation hooks disabled")
- return{"messages":respond(conversation_id,message.text)}
+def eval_message(conversation_id: str, message: Incoming):
+    if os.getenv("ENABLE_EVAL_HOOKS", "").lower() != "true":
+        raise HTTPException(404, "evaluation hooks disabled")
+
+    with connection() as c:
+        registered = c.execute(
+            "SELECT 1 FROM eval_conversations WHERE conversation_id=?",
+            (conversation_id,)
+        ).fetchone()
+
+    if not registered:
+        raise HTTPException(404, "Evaluation conversation not found")
+
+    return {
+        "messages": respond(conversation_id, message.text)
+    }
 @app.get("/api/shipments")
 def shipments(q:str="",limit:int=50,offset:int=0,state:str="",language:str="",reason:str="",authorization:str=Header(default="")):
  th=operator_tenant(authorization)

@@ -283,3 +283,80 @@ def test_legacy_tokens_are_invalidated_on_migration(tmp_path, monkeypatch):
     monkeypatch.setattr(main,"DB",database)
     main.init_db()
     with pytest.raises(HTTPException):main.customer_conversation("old","Bearer old-token")
+def test_eval_hooks_disabled(monkeypatch):
+    from fastapi import HTTPException
+
+    monkeypatch.setenv("ENABLE_EVAL_HOOKS", "false")
+
+    with pytest.raises(HTTPException) as exc:
+        main.eval_message("unknown", main.Incoming(text="hello"))
+
+    assert exc.value.status_code == 404
+
+
+def test_eval_rejects_normal_conversation(monkeypatch):
+    from fastapi import HTTPException
+
+    monkeypatch.setenv("ENABLE_EVAL_HOOKS", "true")
+
+    cid, _ = main.create_conversation(
+        {"awb": "normal-test", "reason_code": "ADDRESS_ISSUE"},
+        "tenant-one"
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        main.eval_message(cid, main.Incoming(text="hello"))
+
+    assert exc.value.status_code == 404
+
+
+def test_eval_accepts_registered_conversation(monkeypatch):
+    monkeypatch.setenv("ENABLE_EVAL_HOOKS", "true")
+
+    cid, _ = main.create_conversation(
+        {"awb": "eval-test", "reason_code": "ADDRESS_ISSUE"},
+        "tenant-one",
+        evaluation=True
+    )
+
+    monkeypatch.setattr(
+        main, "respond",
+        lambda cid, text: [{"text": "Test response"}]
+    )
+
+    result = main.eval_message(
+        cid, main.Incoming(text="hello")
+    )
+
+    assert result["messages"] == [{"text": "Test response"}]
+
+
+def test_eval_cannot_claim_normal_conversation():
+    from fastapi import HTTPException
+
+    event = {
+        "awb": "protected-test",
+        "reason_code": "ADDRESS_ISSUE"
+    }
+
+    main.create_conversation(event, "tenant-one")
+
+    with pytest.raises(HTTPException) as exc:
+        main.create_conversation(
+            event, "tenant-one", evaluation=True
+        )
+
+    assert exc.value.status_code == 409
+
+
+def test_eval_unknown_conversation(monkeypatch):
+    from fastapi import HTTPException
+
+    monkeypatch.setenv("ENABLE_EVAL_HOOKS", "true")
+
+    with pytest.raises(HTTPException) as exc:
+        main.eval_message(
+            "unknown-id", main.Incoming(text="hello")
+        )
+
+    assert exc.value.status_code == 404
